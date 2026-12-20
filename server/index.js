@@ -63,7 +63,7 @@ export function createApp({ evaluate = evaluateEssay, distDir = DIST } = {}) {
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
-      rev: 'rev-32-diag',
+      rev: 'rev-33',
       aiConfigured: Boolean(resolveGeminiApiKey()),
       model: resolveGeminiModel(),
       essayTypes: ESSAY_TYPES,

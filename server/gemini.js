@@ -32,6 +32,67 @@ export function resolveGeminiModel(env = process.env) {
   return resolveEnvValue('GEMINI_MODEL', env).trim() || DEFAULT_MODEL;
 }
 
+// Model discovered from the key's own ListModels response when the configured
+// default is no longer served (e.g. retired model, or restricted key).
+const MODEL_CACHE = new Map();
+
+function isTextGeminiModel(name) {
+  const n = String(name || '').toLowerCase();
+  if (!n.startsWith('gemini')) return false;
+  return !/(embedding|embed|aqa|imagen|veo|tts|audio|live|image|native|vision|robotics|computer-use|deep-research)/.test(n);
+}
+
+function modelScore(name) {
+  const n = String(name || '').toLowerCase();
+  let score = 0;
+  if (n.includes('flash')) score += 40;
+  else if (n.includes('pro')) score += 15;
+  if (n.includes('latest')) score += 15;
+  if (/preview|experimental|-exp\b|\bexp-/.test(n)) score -= 15;
+  if (/lite|nano|tiny|mini/.test(n)) score -= 10;
+  const version = n.match(/gemini-(\d+)(?:\.(\d+))?/);
+  if (version) score += Number(version[1]) * 8 + Number(version[2] || 0) * 2;
+  return score;
+}
+
+export function pickBestModel(available, requested) {
+  if (!Array.isArray(available) || available.length === 0) return null;
+  if (requested && available.includes(requested)) return requested;
+  return [...available].sort((a, b) => modelScore(b) - modelScore(a))[0] || null;
+}
+
+export async function listAvailableModels({ apiKey, fetchImpl = fetch } = {}) {
+  if (!apiKey) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const response = await fetchImpl(`${ENDPOINT}?pageSize=200`, {
+      method: 'GET',
+      headers: { 'x-goog-api-key': apiKey },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      console.warn(`[gemini] ListModels returned HTTP ${response.status}`);
+      return [];
+    }
+    const payload = await response.json().catch(() => null);
+    const models = Array.isArray(payload?.models) ? payload.models : [];
+    return models
+      .filter((entry) => {
+        const methods = entry?.supportedGenerationMethods || entry?.supportedActions;
+        if (Array.isArray(methods) && methods.length > 0 && !methods.includes('generateContent')) return false;
+        return true;
+      })
+      .map((entry) => String(entry?.name || '').replace(/^models\//, ''))
+      .filter(isTextGeminiModel);
+  } catch (error) {
+    console.warn('[gemini] ListModels request failed:', error?.message || error);
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class GeminiError extends Error {
   constructor(message, { code = 'GEMINI_ERROR', status = 502, retryable = false } = {}) {
     super(message);
@@ -223,13 +284,16 @@ function sleep(ms) {
  * Call Gemini generateContent with a JSON response schema.
  * @returns {Promise<{raw: object, model: string}>}
  */
-export async function evaluateEssay(essayPayload, { apiKey = resolveGeminiApiKey(), model = resolveGeminiModel(), fetchImpl = fetch } = {}) {
+export async function evaluateEssay(essayPayload, { apiKey = resolveGeminiApiKey(), model = resolveGeminiModel(), fetchImpl = fetch, skipDiscovery = false } = {}) {
   if (!apiKey) {
     throw new GeminiError('The AI evaluation service is not configured on this server. Add GEMINI_API_KEY to the environment.', {
       code: 'AI_NOT_CONFIGURED',
       status: 503,
     });
   }
+
+  // Once a model has been discovered as available for this key, keep using it.
+  if (!skipDiscovery && MODEL_CACHE.has(apiKey)) model = MODEL_CACHE.get(apiKey);
 
   const requestBody = {
     systemInstruction: { parts: [{ text: buildSystemInstruction() }] },
@@ -272,7 +336,18 @@ export async function evaluateEssay(essayPayload, { apiKey = resolveGeminiApiKey
           throw new GeminiError(`The AI service refused the request: ${apiMessage}`, { code: 'AI_AUTH', status: 503 });
         }
         if (response.status === 404) {
-          throw new GeminiError(`The AI model "${model}" is not available for this API key.`, { code: 'AI_MODEL', status: 502 });
+          console.warn(`[gemini] model "${model}" returned 404: ${apiMessage}`);
+          if (!skipDiscovery) {
+            const available = await listAvailableModels({ apiKey, fetchImpl });
+            const best = pickBestModel(available, model);
+            if (best && best !== model) {
+              console.log(`[gemini] switching to available model "${best}" (${available.length} listed)`);
+              MODEL_CACHE.set(apiKey, best);
+              return evaluateEssay(essayPayload, { apiKey, model: best, fetchImpl, skipDiscovery: true });
+            }
+            console.warn(`[gemini] no alternative model available (listed: ${available.slice(0, 12).join(', ') || 'none'})`);
+          }
+          throw new GeminiError(`The AI model "${model}" is not available for this API key. Set GEMINI_MODEL to a model your key can use.`, { code: 'AI_MODEL', status: 502 });
         }
         if (response.status === 429) {
           lastError = new GeminiError('The AI service is rate limited or out of quota. Please try again in a minute.', {
