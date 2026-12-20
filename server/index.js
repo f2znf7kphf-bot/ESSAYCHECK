@@ -63,6 +63,7 @@ export function createApp({ evaluate = evaluateEssay, distDir = DIST } = {}) {
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
+      rev: 'rev-32-diag',
       aiConfigured: Boolean(resolveGeminiApiKey()),
       model: resolveGeminiModel(),
       essayTypes: ESSAY_TYPES,
@@ -94,6 +95,7 @@ export function createApp({ evaluate = evaluateEssay, distDir = DIST } = {}) {
     const { topic, essayType, essay, wordCount } = check.value;
     const key = crypto.createHash('sha256').update(submissionKey(topic, essayType, essay)).digest('hex');
     const now = Date.now();
+    console.log(`[check-essay] received words=${wordCount} type=${essayType}`);
 
     // Duplicate submission prevention: reuse the in-flight promise or a recent identical result.
     const pending = inFlight.get(key);
@@ -111,7 +113,9 @@ export function createApp({ evaluate = evaluateEssay, distDir = DIST } = {}) {
     }
 
     const task = (async () => {
+      console.log('[check-essay] calling Gemini');
       const { raw, model } = await evaluate({ topic, essayType, essay, wordCount });
+      console.log(`[check-essay] Gemini returned model=${model}`);
       const result = normalizeAnalysis(raw, {
         topic,
         essayType,
@@ -133,12 +137,14 @@ export function createApp({ evaluate = evaluateEssay, distDir = DIST } = {}) {
       return res.json({ result });
     } catch (error) {
       if (error instanceof GeminiError) {
+        console.error(`[check-essay] Gemini error code=${error.code} status=${error.status} message=${error.message}`);
         return res.status(error.status || 502).json({ error: { code: error.code, message: error.message } });
       }
       console.error('[check-essay] unexpected error:', error);
       return res.status(500).json({ error: { code: 'INTERNAL', message: 'Something went wrong while evaluating your essay. Please try again.' } });
     } finally {
       inFlight.delete(key);
+      console.log(`[check-essay] request finished sent=${res.headersSent} ended=${res.writableEnded}`);
     }
   });
 
@@ -175,6 +181,8 @@ export function createApp({ evaluate = evaluateEssay, distDir = DIST } = {}) {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
+  process.on('unhandledRejection', (reason) => console.error('[process] unhandledRejection', reason));
+  process.on('uncaughtException', (error) => console.error('[process] uncaughtException', error));
   const port = Number(process.env.PORT) || 3000;
   const app = createApp();
   app.listen(port, '0.0.0.0', () => {
