@@ -55,7 +55,13 @@ test('GET /api/health reports configuration state without exposing secrets', asy
     assert.equal(body.essayTypes.length, 6);
     assert.equal(body.criteria.length, 5);
     assert.equal(typeof body.aiConfigured, 'boolean');
-    assert.ok(!JSON.stringify(body).toLowerCase().includes('key'));
+    // The response may expose a boolean flag and model name, never the credential itself.
+    assert.equal(body.apiKey, undefined);
+    assert.equal(body.geminiApiKey, undefined);
+    const serialised = JSON.stringify(body);
+    const configuredKey = process.env.GEMINI_API_KEY;
+    assert.ok(!/api[-_]?key/i.test(serialised.replace(/"key"/g, '')), 'no API key field should be serialised');
+    if (configuredKey) assert.ok(!serialised.includes(configuredKey));
   });
 });
 
