@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { countWords, validateSubmission, ESSAY_TYPES, LIMITS } from '../server/validation.js';
 import { CRITERIA, MAX_TOTAL, clampScore, normalizeAnalysis, performanceLevel } from '../server/scoring.js';
-import { stripCodeFence, RESPONSE_SCHEMA, buildUserPrompt, evaluateEssay, GeminiError } from '../server/gemini.js';
+import { stripCodeFence, RESPONSE_SCHEMA, buildUserPrompt, evaluateEssay, GeminiError, resolveGeminiApiKey, resolveGeminiModel, resolveEnvValue } from '../server/gemini.js';
 
 const ESSAY = 'Smartphones have changed the way students learn in secondary schools across the world. '.repeat(6).trim();
 
@@ -198,4 +198,18 @@ test('evaluateEssay reports blocked or unparseable responses', async () => {
     () => evaluateEssay({ topic: 't', essayType: 'Opinion Essay', essay: ESSAY, wordCount: 60 }, { apiKey: 'k', fetchImpl: garbage }),
     (error) => error.code === 'AI_UNPARSEABLE'
   );
+});
+
+test('credential lookup accepts hosting spelling variants of GEMINI_API_KEY', () => {
+  assert.equal(resolveEnvValue('GEMINI_API_KEY', { GEMINI_API_KEY: 'exact' }), 'exact');
+  assert.equal(resolveEnvValue('GEMINI_API_KEY', { 'Gemini-API-Key': 'dashed' }), 'dashed');
+  assert.equal(resolveEnvValue('GEMINI_API_KEY', { gemini_api_key: 'lower' }), 'lower');
+  assert.equal(resolveEnvValue('GEMINI_API_KEY', { GEMINI_API_KEY: '', 'Gemini-API-Key': 'fallback' }), 'fallback');
+  assert.equal(resolveEnvValue('GEMINI_API_KEY', { OTHER_SECRET: 'nope' }), '');
+  assert.equal(resolveEnvValue('GEMINI_API_KEY', { 'Gemini-API-Key': '   ' }), '');
+
+  assert.equal(resolveGeminiApiKey({ 'Gemini-API-Key': ' abc123 ' }), 'abc123');
+  assert.equal(resolveGeminiApiKey({}), '');
+  assert.equal(resolveGeminiModel({}), 'gemini-2.5-flash');
+  assert.equal(resolveGeminiModel({ 'Gemini-Model': 'gemini-2.5-pro' }), 'gemini-2.5-pro');
 });

@@ -24,7 +24,7 @@ corrections, and improve your academic writing skills.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | yes | Server-side Google Gemini API key (Google AI Studio). Never sent to the browser. |
+| `GEMINI_API_KEY` | yes | Server-side Google Gemini API key (Google AI Studio). Never sent to the browser. Spelling variants such as `Gemini-API-Key` or `gemini_api_key` are also accepted, because hosted Settings are case-sensitive and allow dashes. |
 | `GEMINI_MODEL` | no | Overrides the model, defaults to `gemini-2.5-flash`. |
 | `PORT` | no | Server port, defaults to `3000`. |
 
