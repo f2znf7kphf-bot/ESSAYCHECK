@@ -39,7 +39,7 @@ const MODEL_CACHE = new Map();
 function isTextGeminiModel(name) {
   const n = String(name || '').toLowerCase();
   if (!n.startsWith('gemini')) return false;
-  return !/(embedding|embed|aqa|imagen|veo|tts|audio|live|image|native|vision|robotics|computer-use|deep-research)/.test(n);
+  return !/(embedding|embed|aqa|imagen|veo|tts|audio|live|image|native|vision|robotics|computer-use|deep-research|nano|banana|customtools)/.test(n);
 }
 
 function modelScore(name) {
@@ -61,6 +61,45 @@ export function pickBestModel(available, requested) {
   if (!Array.isArray(available) || available.length === 0) return null;
   if (requested && available.includes(requested)) return requested;
   return [...available].sort((a, b) => modelScore(b) - modelScore(a))[0] || null;
+}
+
+/**
+ * Google's 404 body often points at the replacement model, e.g.
+ * "Please update your code to use models/gemini-3.5-flash-lite ...".
+ */
+export function extractRecommendedModel(message) {
+  const text = String(message || '');
+  const withPrefix = text.match(/\buse\s+models\/([A-Za-z0-9][\w.-]*)/i);
+  if (withPrefix) return withPrefix[1];
+  const plain = text.match(/\buse\s+(?:the\s+)?(gemini[\w.-]*)/i);
+  return plain ? plain[1] : null;
+}
+
+/**
+ * Ordered list of models to try after `failed` returned 404. The API's own
+ * recommendation goes first, then the best remaining models. `failed` is
+ * always excluded: ListModels keeps listing retired models that refuse
+ * generateContent for new keys.
+ */
+export function buildModelCandidates({ available = [], failed = null, recommended = null, limit = 6 } = {}) {
+  const seen = new Set();
+  const candidates = [];
+  const push = (name) => {
+    const value = String(name || '').replace(/^models\//, '').trim();
+    if (!value || value === failed || seen.has(value) || !isTextGeminiModel(value)) return;
+    seen.add(value);
+    candidates.push(value);
+  };
+  push(recommended);
+  [...new Set(available)]
+    .filter((name) => name !== failed)
+    .sort((a, b) => modelScore(b) - modelScore(a))
+    .forEach(push);
+  return candidates.slice(0, limit);
+}
+
+export function resolveActiveModel(apiKey = resolveGeminiApiKey()) {
+  return (apiKey && MODEL_CACHE.get(apiKey)) || resolveGeminiModel();
 }
 
 export async function listAvailableModels({ apiKey, fetchImpl = fetch } = {}) {
@@ -341,13 +380,21 @@ export async function evaluateEssay(essayPayload, { apiKey = resolveGeminiApiKey
           console.warn(`[gemini] model "${model}" returned 404: ${apiMessage}`);
           if (!skipDiscovery) {
             const available = await listAvailableModels({ apiKey, fetchImpl });
-            const best = pickBestModel(available, model);
-            if (best && best !== model) {
-              console.log(`[gemini] switching to available model "${best}" (${available.length} listed)`);
-              MODEL_CACHE.set(apiKey, best);
-              return evaluateEssay(essayPayload, { apiKey, model: best, fetchImpl, skipDiscovery: true });
+            const recommended = extractRecommendedModel(apiMessage);
+            const candidates = buildModelCandidates({ available, failed: model, recommended });
+            console.log(`[gemini] "${model}" unavailable; trying: ${candidates.join(', ') || 'none'}`);
+            MODEL_CACHE.delete(apiKey);
+            for (const candidate of candidates) {
+              try {
+                const result = await evaluateEssay(essayPayload, { apiKey, model: candidate, fetchImpl, skipDiscovery: true });
+                MODEL_CACHE.set(apiKey, candidate);
+                console.log(`[gemini] using available model "${candidate}"`);
+                return result;
+              } catch (error) {
+                if (error instanceof GeminiError && error.code === 'AI_MODEL') continue;
+                throw error;
+              }
             }
-            console.warn(`[gemini] no alternative model available (listed: ${available.slice(0, 12).join(', ') || 'none'})`);
           }
           throw new GeminiError(`The AI model "${model}" is not available for this API key. Set GEMINI_MODEL to a model your key can use.`, { code: 'AI_MODEL', status: 502 });
         }

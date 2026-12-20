@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ESSAY_TYPES, validateSubmission, submissionKey } from './validation.js';
 import { CRITERIA, normalizeAnalysis } from './scoring.js';
-import { evaluateEssay, GeminiError, resolveGeminiApiKey, resolveGeminiModel } from './gemini.js';
+import { evaluateEssay, GeminiError, resolveGeminiApiKey, resolveActiveModel } from './gemini.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -64,7 +64,7 @@ export function createApp({ evaluate = evaluateEssay, distDir = DIST } = {}) {
     res.json({
       status: 'ok',
       aiConfigured: Boolean(resolveGeminiApiKey()),
-      model: resolveGeminiModel(),
+      model: resolveActiveModel(),
       essayTypes: ESSAY_TYPES,
       criteria: CRITERIA,
       maxScore: 100,
