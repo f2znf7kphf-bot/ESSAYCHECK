@@ -10,7 +10,8 @@ const ESSAY = 'Smartphones have changed the way students learn in secondary scho
 async function withServer(evaluate, fn) {
   const app = createApp({ evaluate, distDir: path.join(os.tmpdir(), 'no-dist-here') });
   const server = await new Promise((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    // Bind like production does (all interfaces); the test client still dials loopback.
+    const s = app.listen(0, '0.0.0.0', () => resolve(s));
   });
   const { port } = server.address();
   const base = `http://127.0.0.1:${port}`;
