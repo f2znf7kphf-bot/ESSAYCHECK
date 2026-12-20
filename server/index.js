@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ESSAY_TYPES, validateSubmission, submissionKey } from './validation.js';
 import { CRITERIA, normalizeAnalysis } from './scoring.js';
-import { evaluateEssay, GeminiError } from './gemini.js';
+import { evaluateEssay, GeminiError, resolveGeminiApiKey, resolveGeminiModel } from './gemini.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -63,8 +63,8 @@ export function createApp({ evaluate = evaluateEssay, distDir = DIST } = {}) {
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
-      model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+      aiConfigured: Boolean(resolveGeminiApiKey()),
+      model: resolveGeminiModel(),
       essayTypes: ESSAY_TYPES,
       criteria: CRITERIA,
       maxScore: 100,
@@ -179,7 +179,7 @@ if (isMain) {
   const app = createApp();
   app.listen(port, '0.0.0.0', () => {
     console.log(`EssayCheck AI server listening on http://0.0.0.0:${port}`);
-    if (!process.env.GEMINI_API_KEY) {
+    if (!resolveGeminiApiKey()) {
       console.warn('GEMINI_API_KEY is not set — /api/check-essay will return 503 until it is configured.');
     }
   });

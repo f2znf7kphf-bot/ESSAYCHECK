@@ -3,9 +3,34 @@
  * The API key is read from process.env.GEMINI_API_KEY and never leaves the server.
  */
 
-const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'gemini-2.5-flash';
 const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
 const TIMEOUT_MS = 90_000;
+
+/**
+ * Resolve an environment setting by canonical name, tolerating the spelling
+ * variants hosting dashboards produce (GEMINI_API_KEY, gemini_api_key,
+ * Gemini-API-Key, ...). Hosting settings are case-sensitive and may contain
+ * dashes, so an exact-name lookup alone can miss a correctly saved value.
+ */
+export function resolveEnvValue(name, env = process.env) {
+  if (env[name]) return env[name];
+  const wanted = name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value === 'string' && value.trim() && key.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() === wanted) {
+      return value;
+    }
+  }
+  return '';
+}
+
+export function resolveGeminiApiKey(env = process.env) {
+  return resolveEnvValue('GEMINI_API_KEY', env).trim();
+}
+
+export function resolveGeminiModel(env = process.env) {
+  return resolveEnvValue('GEMINI_MODEL', env).trim() || DEFAULT_MODEL;
+}
 
 export class GeminiError extends Error {
   constructor(message, { code = 'GEMINI_ERROR', status = 502, retryable = false } = {}) {
@@ -198,7 +223,7 @@ function sleep(ms) {
  * Call Gemini generateContent with a JSON response schema.
  * @returns {Promise<{raw: object, model: string}>}
  */
-export async function evaluateEssay(essayPayload, { apiKey = process.env.GEMINI_API_KEY, model = DEFAULT_MODEL, fetchImpl = fetch } = {}) {
+export async function evaluateEssay(essayPayload, { apiKey = resolveGeminiApiKey(), model = resolveGeminiModel(), fetchImpl = fetch } = {}) {
   if (!apiKey) {
     throw new GeminiError('The AI evaluation service is not configured on this server. Add GEMINI_API_KEY to the environment.', {
       code: 'AI_NOT_CONFIGURED',
