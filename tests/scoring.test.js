@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { countWords, validateSubmission, ESSAY_TYPES, LIMITS } from '../server/validation.js';
 import { CRITERIA, MAX_TOTAL, clampScore, normalizeAnalysis, performanceLevel } from '../server/scoring.js';
-import { stripCodeFence, RESPONSE_SCHEMA, buildUserPrompt, evaluateEssay, GeminiError, resolveGeminiApiKey, resolveGeminiModel, resolveEnvValue } from '../server/gemini.js';
+import { stripCodeFence, RESPONSE_SCHEMA, buildUserPrompt, evaluateEssay, GeminiError, resolveGeminiApiKey, resolveGeminiModel, resolveEnvValue, pickBestModel, listAvailableModels } from '../server/gemini.js';
 
 const ESSAY = 'Smartphones have changed the way students learn in secondary schools across the world. '.repeat(6).trim();
 
@@ -212,4 +212,72 @@ test('credential lookup accepts hosting spelling variants of GEMINI_API_KEY', ()
   assert.equal(resolveGeminiApiKey({}), '');
   assert.equal(resolveGeminiModel({}), 'gemini-2.5-flash');
   assert.equal(resolveGeminiModel({ 'Gemini-Model': 'gemini-2.5-pro' }), 'gemini-2.5-pro');
+});
+
+test('pickBestModel prefers a current flash model and honours an available request', () => {
+  const available = ['gemini-2.0-flash', 'gemini-2.5-pro', 'gemini-3-flash-preview', 'gemini-3-flash', 'gemini-2.5-flash-lite', 'gemini-embedding-001'];
+  assert.equal(pickBestModel(available, 'gemini-2.5-flash'), 'gemini-3-flash');
+  assert.equal(pickBestModel(available, 'gemini-2.5-pro'), 'gemini-2.5-pro');
+  assert.equal(pickBestModel([], 'gemini-2.5-flash'), null);
+  assert.equal(pickBestModel(['gemini-2.5-flash-lite'], 'gemini-2.5-flash'), 'gemini-2.5-flash-lite');
+});
+
+test('listAvailableModels filters out non-text models and records failures as empty', async () => {
+  const fakeFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      models: [
+        { name: 'models/gemini-3-flash', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-embedding-001', supportedGenerationMethods: ['embedContent'] },
+        { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+      ],
+    }),
+  });
+  const listed = await listAvailableModels({ apiKey: 'k', fetchImpl: fakeFetch });
+  assert.deepEqual(listed, ['gemini-3-flash', 'gemini-2.5-flash']);
+  const failed = await listAvailableModels({ apiKey: 'k', fetchImpl: async () => ({ ok: false, status: 403 }) });
+  assert.deepEqual(failed, []);
+});
+
+test('evaluateEssay falls back to an available model when the default returns 404', async () => {
+  const calls = [];
+  const fakeFetch = async (url) => {
+    calls.push(url);
+    if (url.includes('pageSize=200')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ models: [
+          { name: 'models/gemini-3-flash', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-3-pro', supportedGenerationMethods: ['generateContent'] },
+        ] }),
+      };
+    }
+    if (url.includes('gemini-2.5-flash:generateContent')) {
+      return { ok: false, status: 404, json: async () => ({ error: { message: 'models/gemini-2.5-flash is not found for API version v1beta' } }) };
+    }
+    if (url.includes('gemini-3-flash:generateContent')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          modelVersion: 'gemini-3-flash-001',
+          candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"overallEvaluation":"fallback ok","criteria":{}}' }] } }],
+        }),
+      };
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+
+  const { raw, model } = await evaluateEssay(
+    { topic: 'Ban phones?', essayType: 'Opinion Essay', essay: ESSAY, wordCount: 60 },
+    { apiKey: 'fallback-key-test', model: 'gemini-2.5-flash', fetchImpl: fakeFetch }
+  );
+
+  assert.equal(raw.overallEvaluation, 'fallback ok');
+  assert.equal(model, 'gemini-3-flash-001');
+  assert.equal(calls.length, 3);
+  assert.ok(calls[1].includes('pageSize=200'), 'second call lists models');
+  assert.ok(calls[2].includes('/gemini-3-flash:generateContent'));
 });
