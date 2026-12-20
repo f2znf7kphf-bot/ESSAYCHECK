@@ -51,7 +51,7 @@ function modelScore(name) {
   if (/preview|experimental|-exp\b|\bexp-/.test(n)) score -= 15;
   // Cheaper/lighter variants ("-lite", "nano", "tiny", "-mini") are worse for
   // scoring essays. Note: "mini" alone would match inside "gemini".
-  if (/(^|[-_\s])(lite|nano|tiny|mini)($|[-_\s\d])|lite/.test(n) || /-mini\b/.test(n)) score -= 60;
+  if (/[-_\s](lite|nano|tiny|mini)\b/.test(n)) score -= 60;
   const version = n.match(/gemini-(\d+)(?:\.(\d+))?/);
   if (version) score += Number(version[1]) * 20 + Number(version[2] || 0) * 2;
   return score;
