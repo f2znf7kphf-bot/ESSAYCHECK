@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { countWords, validateSubmission, ESSAY_TYPES, LIMITS } from '../server/validation.js';
 import { CRITERIA, MAX_TOTAL, clampScore, normalizeAnalysis, performanceLevel } from '../server/scoring.js';
-import { stripCodeFence, RESPONSE_SCHEMA, buildUserPrompt, evaluateEssay, GeminiError, resolveGeminiApiKey, resolveGeminiModel, resolveEnvValue, pickBestModel, listAvailableModels } from '../server/gemini.js';
+import { stripCodeFence, RESPONSE_SCHEMA, buildUserPrompt, evaluateEssay, GeminiError, resolveGeminiApiKey, resolveGeminiModel, resolveEnvValue, pickBestModel, listAvailableModels, extractRecommendedModel, buildModelCandidates } from '../server/gemini.js';
 
 const ESSAY = 'Smartphones have changed the way students learn in secondary schools across the world. '.repeat(6).trim();
 
@@ -280,4 +280,65 @@ test('evaluateEssay falls back to an available model when the default returns 40
   assert.equal(calls.length, 3);
   assert.ok(calls[1].includes('pageSize=200'), 'second call lists models');
   assert.ok(calls[2].includes('/gemini-3-flash:generateContent'));
+});
+
+test('buildModelCandidates excludes the failed model and tries the API recommendation first', async () => {
+  assert.equal(
+    extractRecommendedModel('models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features.'),
+    'gemini-3.5-flash-lite'
+  );
+  assert.equal(extractRecommendedModel('models/gemini-2.5-flash is not found for API version v1beta'), null);
+
+  const candidates = buildModelCandidates({
+    available: ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-nano-banana-2.1'],
+    failed: 'gemini-2.5-flash',
+    recommended: 'gemini-3.5-flash-lite',
+  });
+  assert.equal(candidates[0], 'gemini-3.5-flash-lite');
+  assert.ok(!candidates.includes('gemini-2.5-flash'), 'retired model is never retried');
+  assert.ok(!candidates.includes('gemini-nano-banana-2.1'));
+
+  // A 404 listing the failed model still triggers a switch to the recommended one.
+  const calls = [];
+  const fakeFetch = async (url) => {
+    calls.push(url);
+    if (url.includes('pageSize=200')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ models: [
+          { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-3-flash-preview', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+        ] }),
+      };
+    }
+    if (url.includes('gemini-2.5-flash:generateContent')) {
+      return {
+        ok: false,
+        status: 404,
+        json: async () => ({ error: { message: 'models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features.' } }),
+      };
+    }
+    if (url.includes('gemini-3.5-flash-lite:generateContent')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          modelVersion: 'gemini-3.5-flash-lite',
+          candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"overallEvaluation":"recommended ok","criteria":{}}' }] } }],
+        }),
+      };
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+
+  const { raw, model } = await evaluateEssay(
+    { topic: 'Ban phones?', essayType: 'Opinion Essay', essay: ESSAY, wordCount: 60 },
+    { apiKey: 'recommendation-key-test', model: 'gemini-2.5-flash', fetchImpl: fakeFetch }
+  );
+  assert.equal(raw.overallEvaluation, 'recommended ok');
+  assert.equal(model, 'gemini-3.5-flash-lite');
+  assert.equal(calls.length, 3, 'one failed call, one ListModels call, one successful call');
+  assert.ok(calls[2].includes('/gemini-3.5-flash-lite:generateContent'));
 });
